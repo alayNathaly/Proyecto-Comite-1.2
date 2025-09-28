@@ -2,10 +2,9 @@ import java.io.*;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.sql.*; // JDBC para BD relacional (MariaDB)
+import java.sql.*; // MariaDB
 
 public class Olimpiadas2 {
-    // ======== (1–3) TU CÓDIGO BASE ========
     static class Athlete {
         private String nombre;
         private int edad;
@@ -32,7 +31,6 @@ public class Olimpiadas2 {
         public List<TrainingSession> getSesiones() { return sesiones; }
         public void addSesion(TrainingSession s) { sesiones.add(s); }
 
-        // (Compat) no usado directamente pero conservado
         public String toCsv() {
             return nombre + "," + edad + "," + peso + "," + altura + "," +
                     disciplina.replace(",", " ") + "," + departamento.replace(",", " ");
@@ -86,7 +84,6 @@ public class Olimpiadas2 {
     private static Scanner sc = new Scanner(System.in);
     private static Map<String, Athlete> atletas = new LinkedHashMap<>();
 
-    // Datos extra SIN tocar Athlete/TrainingSession
     private static Map<String, String> nacionalidadPorAtleta = new HashMap<>();
     private static Map<String, String> fechaIngresoPorAtleta = new HashMap<>(); // dd-MM-yyyy
 
@@ -96,7 +93,7 @@ public class Olimpiadas2 {
     }
     private static Map<String, List<ExtraTrainingInfo>> extrasPorAtleta = new HashMap<>();
 
-    // ======== MAIN ========
+    // MAIN
     public static void main(String[] args) {
         int op;
         do {
@@ -136,7 +133,7 @@ public class Olimpiadas2 {
         System.out.println("============================");
     }
 
-    // ======== (1) Registrar atleta (agrega nacionalidad/fecha ingreso) ========
+    // (1)
     private static void registrarAtleta() {
         System.out.println("== Nuevo Atleta ==");
         String nombre = leerLinea("Nombre: ").trim();
@@ -159,7 +156,7 @@ public class Olimpiadas2 {
         System.out.println("Atleta registrado.");
     }
 
-    // ======== (2) Registrar sesión (agrega ubicación/país si aplica) ========
+    // (2)
     private static void registrarSesion() {
         if (atletas.isEmpty()) { System.out.println("No hay atletas :(."); return; }
         System.out.println("== Nueva Sesión ==");
@@ -208,7 +205,7 @@ public class Olimpiadas2 {
         System.out.println("Sesión registrada.");
     }
 
-    // ======== (3) Historial + comparación nacional vs internacional ========
+    // (3)
     private static void mostrarHistorial() {
         String nombre = leerLinea("Atleta: ");
         Athlete a = atletas.get(nombre);
@@ -224,7 +221,7 @@ public class Olimpiadas2 {
                     " | " + s.getNota());
         }
 
-        // Comparación
+        // Comparación entre nacional e internacionañ
         List<ExtraTrainingInfo> extras = extrasPorAtleta.getOrDefault(nombre, Collections.emptyList());
         Map<String, String> ubicPorClave = new HashMap<>();
         for (ExtraTrainingInfo ex : extras) {
@@ -264,7 +261,7 @@ public class Olimpiadas2 {
         }
     }
 
-    // ======== (4) Estadísticas por tipo (tu bloque original) ========
+    // (4)
     private static void mostrarEstadisticas() {
         String nombre = leerLinea("Atleta: ");
         Athlete a = atletas.get(nombre);
@@ -299,11 +296,11 @@ public class Olimpiadas2 {
         }
     }
 
-    // ======== (5) Planilla: montos fijos visibles + desglose ========
+    //(5)
     static class PlanillaConfig {
-        double pagoPorSesion = 500.0;      // Q por sesión
-        double bonoInternacional = 1500.0; // Q por sesión internacional
-        double bonoRecordPersonal = 700.0; // Q por cada PR
+        double pagoPorSesion = 500.0;
+        double bonoInternacional = 1500.0;
+        double bonoRecordPersonal = 700.0;
     }
 
     private static void procesarPlanilla() {
@@ -359,7 +356,7 @@ public class Olimpiadas2 {
         return records;
     }
 
-    // ======== (6) Respaldo de Información (JSON) CON comparación NACIONAL vs INTERNACIONAL ========
+    // (6)
     private static void respaldoInformacionJSON() {
         File f = new File("respaldo.json");
         PlanillaConfig cfg = new PlanillaConfig();
@@ -373,11 +370,11 @@ public class Olimpiadas2 {
             List<TrainingSession> hist = new ArrayList<>(a.getSesiones());
             Collections.sort(hist);
 
-            // Estadísticas por tipo (todas)
+            // Estadísticas
             Map<String, List<TrainingSession>> porTipo = new LinkedHashMap<>();
             for (TrainingSession s: hist) porTipo.computeIfAbsent(s.getTipo(), k->new ArrayList<>()).add(s);
 
-            // Planilla
+            // Planilla Mensual
             int totalSes = hist.size();
             int internacionales = contarInternacionales(nombre);
             int records = contarRecordsPersonales(hist);
@@ -386,7 +383,7 @@ public class Olimpiadas2 {
             double subPR  = records * cfg.bonoRecordPersonal;
             double total = subSes + subInt + subPR;
 
-            // Separación Nacional/Internacional para la comparación
+            // comparacion Nacional/Internacional
             List<TrainingSession> listaNac = new ArrayList<>();
             List<TrainingSession> listaInt = new ArrayList<>();
             List<ExtraTrainingInfo> extras = extrasPorAtleta.getOrDefault(nombre, Collections.emptyList());
@@ -428,7 +425,7 @@ public class Olimpiadas2 {
             }
             sb.append("      ],\n");
 
-            // Historial (texto)
+            // Historial
             sb.append("      \"historial\": [\n");
             for (int i=0;i<hist.size();i++) {
                 TrainingSession s = hist.get(i);
@@ -440,7 +437,7 @@ public class Olimpiadas2 {
             }
             sb.append("      ],\n");
 
-            // Estadísticas (todas)
+            // Estadísticas
             sb.append("      \"estadisticas\": {\n");
             int tcount = 0;
             for (String tipo: porTipo.keySet()) {
@@ -542,7 +539,7 @@ public class Olimpiadas2 {
         return "\"" + s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","\\r") + "\"";
     }
 
-    // ======== (7) Reportes CSV ========
+    //(7)
     private static void exportarReportesCSV() {
         try (PrintWriter pr = new PrintWriter(new FileWriter("reporte_planilla.csv"));
              PrintWriter pe = new PrintWriter(new FileWriter("reporte_estadisticas.csv"))) {
@@ -579,8 +576,7 @@ public class Olimpiadas2 {
             System.out.println("Reportes exportados: reporte_planilla.csv y reporte_estadisticas.csv");
         } catch (IOException e) { System.out.println("Error: "+e.getMessage()); }
     }
-
-    // ======== (10) Importar respaldo desde JSON (simple) ========
+    //(10)
     private static void importarDesdeJSON() {
         File f = new File("datos.json");
         if (!f.exists()) { System.out.println("No existe datos.json"); return; }
@@ -654,8 +650,7 @@ public class Olimpiadas2 {
             return raw.substring(p1+1, p2);
         }
     }
-
-    // ======== (8/9) Persistencia en MariaDB ========
+    // (8)
     private static final String DB_URL  = "jdbc:mariadb://127.0.0.1:3306/olimpiadas";
     private static final String DB_USER = "usuario";
     private static final String DB_PASS = "password";
@@ -787,8 +782,7 @@ public class Olimpiadas2 {
                     "FOREIGN KEY (nombre_atleta) REFERENCES atletas(nombre))");
         }
     }
-
-    // ======== Helpers ========
+    // Helpers
     private static String leerLinea(String msg) { System.out.print(msg); return sc.nextLine(); }
     private static int leerEntero(String msg) {
         while (true) {
