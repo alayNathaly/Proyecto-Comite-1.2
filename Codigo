@@ -1,0 +1,805 @@
+import java.io.*;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.sql.*; // JDBC para BD relacional (MariaDB)
+
+public class Olimpiadas2 {
+    // ======== (1–3) TU CÓDIGO BASE ========
+    static class Athlete {
+        private String nombre;
+        private int edad;
+        private double peso;    // kg
+        private double altura;  // cm
+        private String disciplina; // que deporte entrena
+        private String departamento;  // en que departamento vive
+        private List<TrainingSession> sesiones = new ArrayList<>(); // la lista de sesiones
+
+        public Athlete(String nombre, int edad, double peso, double altura, String disciplina, String departamento) {
+            this.nombre = nombre;
+            this.edad = edad;
+            this.peso = peso;
+            this.altura = altura;
+            this.disciplina = disciplina;
+            this.departamento = departamento;
+        }
+        public String getNombre() { return nombre; }
+        public int getEdad() { return edad; }
+        public double getPeso() { return peso; }
+        public double getAltura() { return altura; }
+        public String getDisciplina() { return disciplina; }
+        public String getDepartamento() { return departamento; }
+        public List<TrainingSession> getSesiones() { return sesiones; }
+        public void addSesion(TrainingSession s) { sesiones.add(s); }
+
+        // (Compat) no usado directamente pero conservado
+        public String toCsv() {
+            return nombre + "," + edad + "," + peso + "," + altura + "," +
+                    disciplina.replace(",", " ") + "," + departamento.replace(",", " ");
+        }
+        public static Athlete fromCsv(String line) {
+            String[] p = line.split(",", -1);
+            if (p.length < 6) return null;
+            String n = p[0];
+            int e = Integer.parseInt(p[1]);
+            double pe = Double.parseDouble(p[2]);
+            double al = Double.parseDouble(p[3]);
+            String d = p[4];
+            String dep = p[5];
+            return new Athlete(n, e, pe, al, d, dep);
+        }
+    }
+
+    static class TrainingSession implements Comparable<TrainingSession> {
+        private LocalDate fecha;
+        private String tipo;
+        private double valor;
+        private String unidad;  // "seg" o "kg"
+        private String nota;
+
+        private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+
+        public TrainingSession(LocalDate fecha, String tipo, double valor, String unidad, String nota) {
+            this.fecha = fecha;
+            this.tipo = tipo;
+            this.valor = valor;
+            this.unidad = unidad;
+            this.nota = nota;
+        }
+        public LocalDate getFecha() { return fecha; }
+        public String getTipo() { return tipo; }
+        public double getValor() { return valor; }
+        public String getUnidad() { return unidad; }
+        public String getNota() { return nota; }
+
+        @Override public int compareTo(TrainingSession o) { return this.fecha.compareTo(o.fecha); }
+
+        public String toCsv(String nombreAtleta) {
+            return nombreAtleta + "," + fecha.format(FMT) + "," +
+                    tipo.replace(",", " ") + "," + valor + "," +
+                    unidad.replace(",", " ") + "," + nota.replace(",", " ");
+        }
+        public static String fechaToString(LocalDate f) { return f.format(FMT); }
+        public static LocalDate parseFecha(String s) { return LocalDate.parse(s, FMT); }
+    }
+
+    private static Scanner sc = new Scanner(System.in);
+    private static Map<String, Athlete> atletas = new LinkedHashMap<>();
+
+    // Datos extra SIN tocar Athlete/TrainingSession
+    private static Map<String, String> nacionalidadPorAtleta = new HashMap<>();
+    private static Map<String, String> fechaIngresoPorAtleta = new HashMap<>(); // dd-MM-yyyy
+
+    static class ExtraTrainingInfo {
+        String fecha; String tipo; double valor; String unidad;
+        String ubicacion; String pais;
+    }
+    private static Map<String, List<ExtraTrainingInfo>> extrasPorAtleta = new HashMap<>();
+
+    // ======== MAIN ========
+    public static void main(String[] args) {
+        int op;
+        do {
+            menu();
+            op = leerEntero("Elige una opción: ");
+            switch (op) {
+                case 1: registrarAtleta(); break;
+                case 2: registrarSesion(); break;
+                case 3: mostrarHistorial(); break;
+                case 4: mostrarEstadisticas(); break;
+                case 5: procesarPlanilla(); break;
+                case 6: respaldoInformacionJSON(); break; // NUEVO
+                case 7: exportarReportesCSV(); break;
+                case 8: guardarEnBD(); break;    // MariaDB
+                case 9: cargarDesdeBD(); break;  // MariaDB
+                case 10: importarDesdeJSON(); break;
+                case 0: System.out.println("Adios, regresa pronto!"); break;
+                default: System.out.println("Opción inválida.");
+            }
+            System.out.println();
+        } while (op != 0);
+    }
+
+    private static void menu() {
+        System.out.println("=========== MENÚ ===========");
+        System.out.println("1. Registrar al atleta");
+        System.out.println("2. Registrar la sesión de entrenamiento");
+        System.out.println("3. Ver historial del atleta");
+        System.out.println("4. Ver estadísticas del atleta");
+        System.out.println("5. Procesar pagos de planilla");
+        System.out.println("6. Respaldo de Información (JSON)"); // NUEVO
+        System.out.println("7. Generar reportes CSV");
+        System.out.println("8. Guardar en Base de Datos (MariaDB)");
+        System.out.println("9. Cargar desde Base de Datos (MariaDB)");
+        System.out.println("10. Importar respaldo desde JSON");
+        System.out.println("0. Salir");
+        System.out.println("============================");
+    }
+
+    // ======== (1) Registrar atleta (agrega nacionalidad/fecha ingreso) ========
+    private static void registrarAtleta() {
+        System.out.println("== Nuevo Atleta ==");
+        String nombre = leerLinea("Nombre: ").trim();
+        if (nombre.isEmpty()) return;
+        if (atletas.containsKey(nombre)) { System.out.println("Upsi!! ya existe un atleta con ese nombre."); return; }
+        int edad = leerEntero("Edad: ");
+        double peso = leerDouble("Peso (kg): ");
+        double altura = leerDouble("Altura (cm): ");
+        String disciplina = leerLinea("Disciplina: ");
+        String departamento = leerLinea("Departamento en Guatemala: ");
+
+        // Integración del (8) y (9) en #1
+        String nacionalidad = leerLinea("Nacionalidad (ej. Guatemala): ").trim();
+        String fechaIngreso = leerLinea("Fecha de ingreso al comité (dd-MM-yyyy): ").trim();
+        if (!nacionalidad.isEmpty()) nacionalidadPorAtleta.put(nombre, nacionalidad);
+        if (!fechaIngreso.isEmpty()) fechaIngresoPorAtleta.put(nombre, fechaIngreso);
+
+        Athlete a = new Athlete(nombre, edad, peso, altura, disciplina, departamento);
+        atletas.put(nombre, a);
+        System.out.println("Atleta registrado.");
+    }
+
+    // ======== (2) Registrar sesión (agrega ubicación/país si aplica) ========
+    private static void registrarSesion() {
+        if (atletas.isEmpty()) { System.out.println("No hay atletas :(."); return; }
+        System.out.println("== Nueva Sesión ==");
+        String nombre = leerLinea("Nombre del atleta: ");
+        Athlete a = atletas.get(nombre);
+        if (a == null) { System.out.println("ups!! no existe ese atleta"); return; }
+
+        String fechaStr = leerLinea("Fecha (dd-MM-yyyy): ");
+        LocalDate fecha;
+        try { fecha = TrainingSession.parseFecha(fechaStr); }
+        catch (Exception e) { System.out.println("Fecha inválida."); return; }
+
+        String tipoEntrenamiento = leerLinea("Tipo de entrenamiento (ejemplo: pesas): ");
+        String modo = leerLinea("¿Cómo mediras el rendimiento? tiempo opeso: ").trim().toLowerCase();
+
+        double valor; String unidad; String notaExtra = "";
+        if (modo.startsWith("tiem")) {
+            int min = leerEntero("Minutos: "); int seg = leerEntero("Segundos: ");
+            if (min < 0) min = 0; if (seg < 0) seg = 0;
+            valor = min * 60.0 + seg; unidad = "seg"; notaExtra = "Tiempo total = " + (int)valor + " seg";
+        } else if (modo.startsWith("peso")) {
+            valor = leerDouble("Peso levantado (kg): "); unidad = "kg"; notaExtra = "Peso en kg";
+        } else { System.out.println("Opción inválida (usa 'tiempo' o 'peso')."); return; }
+
+        String nota = leerLinea("Descripción/Prueba (opcional): ");
+        if (!notaExtra.isEmpty()) nota = nota.isEmpty()? notaExtra : (nota + " | " + notaExtra);
+
+        // Ubicación / País (nuevo)
+        String ubic = leerLinea("Ubicación (nacional/internacional): ").trim().toLowerCase();
+        if (!ubic.equals("nacional") && !ubic.startsWith("inter")) { System.out.println("Ubicación inválida. Se asumirá 'nacional'."); ubic = "nacional"; }
+        else if (ubic.startsWith("inter")) ubic = "internacional";
+
+        String nac = nacionalidadPorAtleta.getOrDefault(nombre, "");
+        boolean atletaNoEsGuatemala = !nac.equalsIgnoreCase("guatemala");
+        String pais = "";
+        if ("internacional".equals(ubic) || atletaNoEsGuatemala) { pais = leerLinea("País (ej. México): ").trim(); }
+
+        TrainingSession s = new TrainingSession(fecha, tipoEntrenamiento, valor, unidad, nota);
+        a.addSesion(s);
+
+        ExtraTrainingInfo ex = new ExtraTrainingInfo();
+        ex.fecha = TrainingSession.fechaToString(fecha); ex.tipo = tipoEntrenamiento; ex.valor = valor; ex.unidad = unidad;
+        ex.ubicacion = ubic; ex.pais = pais;
+        extrasPorAtleta.computeIfAbsent(nombre, k -> new ArrayList<>()).add(ex);
+
+        System.out.println("Sesión registrada.");
+    }
+
+    // ======== (3) Historial + comparación nacional vs internacional ========
+    private static void mostrarHistorial() {
+        String nombre = leerLinea("Atleta: ");
+        Athlete a = atletas.get(nombre);
+        if (a == null) { System.out.println("No existe ese atleta."); return; }
+        List<TrainingSession> lista = new ArrayList<>(a.getSesiones());
+        if (lista.isEmpty()) { System.out.println("Sin sesiones."); return; }
+        Collections.sort(lista);
+
+        System.out.println("== Historial de " + nombre + " ==");
+        for (TrainingSession s : lista) {
+            System.out.println(TrainingSession.fechaToString(s.getFecha()) +
+                    " | " + s.getTipo() + " | " + s.getValor() + " " + s.getUnidad() +
+                    " | " + s.getNota());
+        }
+
+        // Comparación
+        List<ExtraTrainingInfo> extras = extrasPorAtleta.getOrDefault(nombre, Collections.emptyList());
+        Map<String, String> ubicPorClave = new HashMap<>();
+        for (ExtraTrainingInfo ex : extras) {
+            String key = ex.fecha + "|" + ex.tipo + "|" + ex.valor + "|" + ex.unidad;
+            ubicPorClave.put(key, ex.ubicacion);
+        }
+        List<TrainingSession> nacional = new ArrayList<>(), internacional = new ArrayList<>();
+        for (TrainingSession s : lista) {
+            String key = TrainingSession.fechaToString(s.getFecha()) + "|" + s.getTipo() + "|" + s.getValor() + "|" + s.getUnidad();
+            String ub = ubicPorClave.getOrDefault(key, "nacional");
+            if ("internacional".equals(ub)) internacional.add(s); else nacional.add(s);
+        }
+        System.out.println("\n== Comparación Nacional vs Internacional ==");
+        compararYMencionar(nacional, "Nacional");
+        compararYMencionar(internacional, "Internacional");
+    }
+
+    private static void compararYMencionar(List<TrainingSession> lista, String titulo) {
+        if (lista.isEmpty()) { System.out.println(titulo + ": sin datos."); return; }
+        Collections.sort(lista);
+        Map<String,List<TrainingSession>> porTipo = new LinkedHashMap<>();
+        for (TrainingSession s: lista) porTipo.computeIfAbsent(s.getTipo(), k->new ArrayList<>()).add(s);
+        System.out.println("-- " + titulo + " --");
+        for (String tipo : porTipo.keySet()) {
+            List<TrainingSession> tmp = porTipo.get(tipo);
+            double suma = 0; for (TrainingSession s: tmp) suma += s.getValor();
+            double prom = tmp.isEmpty()? 0 : suma / tmp.size();
+            TrainingSession mejor = tmp.get(0);
+            for (TrainingSession s: tmp) {
+                boolean t1 = s.getUnidad().equalsIgnoreCase("seg");
+                boolean t2 = mejor.getUnidad().equalsIgnoreCase("seg");
+                if (t1 && t2) { if (s.getValor() < mejor.getValor()) mejor = s; }
+                else if (!t1 && !t2) { if (s.getValor() > mejor.getValor()) mejor = s; }
+            }
+            System.out.printf("Tipo %s: Promedio %.2f %s | Mejor %.2f %s (%s)%n",
+                    tipo, prom, tmp.get(0).getUnidad(), mejor.getValor(), mejor.getUnidad(), TrainingSession.fechaToString(mejor.getFecha()));
+        }
+    }
+
+    // ======== (4) Estadísticas por tipo (tu bloque original) ========
+    private static void mostrarEstadisticas() {
+        String nombre = leerLinea("Atleta: ");
+        Athlete a = atletas.get(nombre);
+        if (a == null || a.getSesiones().isEmpty()) { System.out.println("No hay datos."); return; }
+
+        Map<String, List<TrainingSession>> porTipo = new LinkedHashMap<>();
+        for (TrainingSession s : a.getSesiones())
+            porTipo.computeIfAbsent(s.getTipo(), k -> new ArrayList<>()).add(s);
+
+        for (String tipo : porTipo.keySet()) {
+            List<TrainingSession> lista = porTipo.get(tipo);
+            Collections.sort(lista);
+            double suma = 0;
+            for (TrainingSession s : lista) suma += s.getValor();
+            double promedio = suma / lista.size();
+
+            TrainingSession mejor = lista.get(0);
+            for (TrainingSession s : lista) {
+                boolean tiempo = s.getUnidad().equalsIgnoreCase("seg");
+                boolean mejorEsTiempo = mejor.getUnidad().equalsIgnoreCase("seg");
+                if (tiempo && mejorEsTiempo) { if (s.getValor() < mejor.getValor()) mejor = s; }
+                else if (!tiempo && !mejorEsTiempo) { if (s.getValor() > mejor.getValor()) mejor = s; }
+            }
+
+            System.out.println("== Tipo: " + tipo + " ==");
+            System.out.printf("Promedio: %.2f %s%n", promedio, lista.get(0).getUnidad());
+            System.out.println("Mejor: " + mejor.getValor() + " " + mejor.getUnidad() +
+                    " (" + TrainingSession.fechaToString(mejor.getFecha()) + ")");
+            System.out.println("Evolución:");
+            for (TrainingSession s : lista)
+                System.out.println("  " + TrainingSession.fechaToString(s.getFecha()) + " -> " + s.getValor() + " " + s.getUnidad());
+        }
+    }
+
+    // ======== (5) Planilla: montos fijos visibles + desglose ========
+    static class PlanillaConfig {
+        double pagoPorSesion = 500.0;      // Q por sesión
+        double bonoInternacional = 1500.0; // Q por sesión internacional
+        double bonoRecordPersonal = 700.0; // Q por cada PR
+    }
+
+    private static void procesarPlanilla() {
+        if (atletas.isEmpty()) { System.out.println("No hay atletas."); return; }
+        PlanillaConfig cfg = new PlanillaConfig();
+
+        System.out.println("== PLANILLA MENSUAL ==");
+        System.out.println("Pago por sesión = Q500");
+        System.out.println("Bono por sesión internacional = Q1,500");
+        System.out.println("Bono por cada récord personal = Q700\n");
+
+        for (String nombre : atletas.keySet()) {
+            Athlete a = atletas.get(nombre);
+            int totalSes = a.getSesiones().size();
+            int internacionales = contarInternacionales(nombre);
+            int records = contarRecordsPersonales(a.getSesiones());
+
+            double subtotalSes = totalSes * cfg.pagoPorSesion;
+            double subtotalInt = internacionales * cfg.bonoInternacional;
+            double subtotalPR = records * cfg.bonoRecordPersonal;
+            double total = subtotalSes + subtotalInt + subtotalPR;
+
+            System.out.println("---- " + nombre + " ----");
+            System.out.printf("Sesiones registradas: %d  -> Q%.2f%n", totalSes, subtotalSes);
+            System.out.printf("Sesiones internacionales: %d  -> Q%.2f%n", internacionales, subtotalInt);
+            System.out.printf("Récords personales: %d  -> Q%.2f%n", records, subtotalPR);
+            System.out.printf("TOTAL A PAGAR: Q%.2f%n%n", total);
+        }
+    }
+
+    private static int contarInternacionales(String nombre) {
+        int c = 0;
+        for (ExtraTrainingInfo ex: extrasPorAtleta.getOrDefault(nombre, Collections.emptyList()))
+            if ("internacional".equals(ex.ubicacion)) c++;
+        return c;
+    }
+
+    private static int contarRecordsPersonales(List<TrainingSession> sesiones) {
+        if (sesiones.isEmpty()) return 0;
+        Map<String, List<TrainingSession>> porTipo = new HashMap<>();
+        for (TrainingSession s: sesiones) porTipo.computeIfAbsent(s.getTipo()+"|"+s.getUnidad(), k->new ArrayList<>()).add(s);
+        int records = 0;
+        for (List<TrainingSession> lista: porTipo.values()) {
+            Collections.sort(lista);
+            TrainingSession best = null;
+            for (TrainingSession s: lista) {
+                if (best == null) { best = s; records++; continue; }
+                boolean tiempo = s.getUnidad().equalsIgnoreCase("seg");
+                if (tiempo) { if (s.getValor() < best.getValor()) { best = s; records++; } }
+                else { if (s.getValor() > best.getValor()) { best = s; records++; } }
+            }
+        }
+        return records;
+    }
+
+    // ======== (6) Respaldo de Información (JSON) CON comparación NACIONAL vs INTERNACIONAL ========
+    private static void respaldoInformacionJSON() {
+        File f = new File("respaldo.json");
+        PlanillaConfig cfg = new PlanillaConfig();
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n  \"atletas\": [\n");
+        int idxA = 0;
+        for (String nombre: atletas.keySet()) {
+            Athlete a = atletas.get(nombre);
+
+            // Historial ordenado
+            List<TrainingSession> hist = new ArrayList<>(a.getSesiones());
+            Collections.sort(hist);
+
+            // Estadísticas por tipo (todas)
+            Map<String, List<TrainingSession>> porTipo = new LinkedHashMap<>();
+            for (TrainingSession s: hist) porTipo.computeIfAbsent(s.getTipo(), k->new ArrayList<>()).add(s);
+
+            // Planilla
+            int totalSes = hist.size();
+            int internacionales = contarInternacionales(nombre);
+            int records = contarRecordsPersonales(hist);
+            double subSes = totalSes * cfg.pagoPorSesion;
+            double subInt = internacionales * cfg.bonoInternacional;
+            double subPR  = records * cfg.bonoRecordPersonal;
+            double total = subSes + subInt + subPR;
+
+            // Separación Nacional/Internacional para la comparación
+            List<TrainingSession> listaNac = new ArrayList<>();
+            List<TrainingSession> listaInt = new ArrayList<>();
+            List<ExtraTrainingInfo> extras = extrasPorAtleta.getOrDefault(nombre, Collections.emptyList());
+            Map<String, String> ubicPorClave = new HashMap<>();
+            for (ExtraTrainingInfo ex : extras) {
+                String key = ex.fecha + "|" + ex.tipo + "|" + ex.valor + "|" + ex.unidad;
+                ubicPorClave.put(key, ex.ubicacion);
+            }
+            for (TrainingSession s : hist) {
+                String key = TrainingSession.fechaToString(s.getFecha()) + "|" + s.getTipo() + "|" + s.getValor() + "|" + s.getUnidad();
+                String ub = ubicPorClave.getOrDefault(key, "nacional");
+                if ("internacional".equals(ub)) listaInt.add(s); else listaNac.add(s);
+            }
+
+            // JSON por atleta
+            sb.append("    {\n");
+            sb.append("      \"nombre\": ").append(js(a.getNombre())).append(",\n");
+            sb.append("      \"edad\": ").append(a.getEdad()).append(",\n");
+            sb.append("      \"peso\": ").append(a.getPeso()).append(",\n");
+            sb.append("      \"altura\": ").append(a.getAltura()).append(",\n");
+            sb.append("      \"disciplina\": ").append(js(a.getDisciplina())).append(",\n");
+            sb.append("      \"departamento\": ").append(js(a.getDepartamento())).append(",\n");
+            sb.append("      \"nacionalidad\": ").append(js(nacionalidadPorAtleta.getOrDefault(nombre, ""))).append(",\n");
+            sb.append("      \"fecha_ingreso\": ").append(js(fechaIngresoPorAtleta.getOrDefault(nombre, ""))).append(",\n");
+
+            // Sesiones
+            sb.append("      \"sesiones\": [\n");
+            for (int i=0;i<hist.size();i++) {
+                TrainingSession s = hist.get(i);
+                sb.append("        {")
+                        .append("\"fecha\": ").append(js(TrainingSession.fechaToString(s.getFecha()))).append(", ")
+                        .append("\"tipo\": ").append(js(s.getTipo())).append(", ")
+                        .append("\"valor\": ").append(s.getValor()).append(", ")
+                        .append("\"unidad\": ").append(js(s.getUnidad())).append(", ")
+                        .append("\"nota\": ").append(js(s.getNota()))
+                        .append("}");
+                if (i < hist.size()-1) sb.append(",");
+                sb.append("\n");
+            }
+            sb.append("      ],\n");
+
+            // Historial (texto)
+            sb.append("      \"historial\": [\n");
+            for (int i=0;i<hist.size();i++) {
+                TrainingSession s = hist.get(i);
+                sb.append("        ").append(js(
+                        TrainingSession.fechaToString(s.getFecha()) + " | " + s.getTipo() + " | " + s.getValor() + " " + s.getUnidad() + " | " + s.getNota()
+                ));
+                if (i < hist.size()-1) sb.append(",");
+                sb.append("\n");
+            }
+            sb.append("      ],\n");
+
+            // Estadísticas (todas)
+            sb.append("      \"estadisticas\": {\n");
+            int tcount = 0;
+            for (String tipo: porTipo.keySet()) {
+                List<TrainingSession> lista = porTipo.get(tipo);
+                double suma = 0; for (TrainingSession s: lista) suma += s.getValor();
+                double prom = lista.isEmpty()? 0 : suma / lista.size();
+                TrainingSession mejor = lista.get(0);
+                for (TrainingSession s: lista) {
+                    boolean t1 = s.getUnidad().equalsIgnoreCase("seg");
+                    boolean t2 = mejor.getUnidad().equalsIgnoreCase("seg");
+                    if (t1 && t2) { if (s.getValor() < mejor.getValor()) mejor = s; }
+                    else if (!t1 && !t2) { if (s.getValor() > mejor.getValor()) mejor = s; }
+                }
+                sb.append("        ").append(js(tipo)).append(": {\n");
+                sb.append("          \"promedio\": ").append(String.format(Locale.US,"%.4f", prom)).append(",\n");
+                sb.append("          \"unidad\": ").append(js(lista.get(0).getUnidad())).append(",\n");
+                sb.append("          \"mejor\": ").append(mejor.getValor()).append(",\n");
+                sb.append("          \"fecha_mejor\": ").append(js(TrainingSession.fechaToString(mejor.getFecha()))).append(",\n");
+                sb.append("          \"evolucion\": [");
+                for (int i=0;i+0<lista.size();i++) { // i+0 evita warning por formato
+                    TrainingSession s = lista.get(i);
+                    sb.append("{\"fecha\": ").append(js(TrainingSession.fechaToString(s.getFecha())))
+                            .append(", \"valor\": ").append(s.getValor()).append("}");
+                    if (i<lista.size()-1) sb.append(", ");
+                }
+                sb.append("]\n");
+                sb.append("        }");
+                tcount++;
+                if (tcount < porTipo.size()) sb.append(",");
+                sb.append("\n");
+            }
+            sb.append("      },\n");
+
+            // >>> Comparación Nacional vs Internacional
+            sb.append("      \"comparacion_nacional_vs_internacional\": {\n");
+            sb.append("        \"nacional\": ").append(buildStatsPorTipoJSON(listaNac)).append(",\n");
+            sb.append("        \"internacional\": ").append(buildStatsPorTipoJSON(listaInt)).append("\n");
+            sb.append("      },\n");
+            // <<<
+
+            // Planilla
+            sb.append("      \"planilla\": {\n");
+            sb.append("        \"tarifas\": { \"pago_por_sesion\": 500, \"bono_internacional\": 1500, \"bono_record_personal\": 700 },\n");
+            sb.append("        \"sesiones\": ").append(totalSes).append(",\n");
+            sb.append("        \"internacionales\": ").append(internacionales).append(",\n");
+            sb.append("        \"records\": ").append(records).append(",\n");
+            sb.append("        \"subtotal_sesiones\": ").append(String.format(Locale.US,"%.2f", subSes)).append(",\n");
+            sb.append("        \"subtotal_internacional\": ").append(String.format(Locale.US,"%.2f", subInt)).append(",\n");
+            sb.append("        \"subtotal_records\": ").append(String.format(Locale.US,"%.2f", subPR)).append(",\n");
+            sb.append("        \"total\": ").append(String.format(Locale.US,"%.2f", total)).append("\n");
+            sb.append("      }\n");
+
+            sb.append("    }");
+            if (++idxA < atletas.size()) sb.append(",");
+            sb.append("\n");
+        }
+        sb.append("  ]\n}\n");
+
+        try (PrintWriter out = new PrintWriter(new FileWriter(f))) {
+            out.print(sb.toString());
+            System.out.println("Respaldo generado en respaldo.json");
+        } catch (IOException e) {
+            System.out.println("Error al generar respaldo: " + e.getMessage());
+        }
+    }
+
+    private static String buildStatsPorTipoJSON(List<TrainingSession> lista) {
+        Map<String,List<TrainingSession>> porTipo = new LinkedHashMap<>();
+        for (TrainingSession s: lista) porTipo.computeIfAbsent(s.getTipo(), k->new ArrayList<>()).add(s);
+        StringBuilder j = new StringBuilder();
+        j.append("{");
+        int c = 0;
+        for (String tipo: porTipo.keySet()) {
+            List<TrainingSession> l = porTipo.get(tipo);
+            Collections.sort(l);
+            double suma = 0; for (TrainingSession s: l) suma += s.getValor();
+            double prom = l.isEmpty()? 0 : suma / l.size();
+            TrainingSession mejor = l.get(0);
+            for (TrainingSession s: l) {
+                boolean t1 = s.getUnidad().equalsIgnoreCase("seg");
+                boolean t2 = mejor.getUnidad().equalsIgnoreCase("seg");
+                if (t1 && t2) { if (s.getValor() < mejor.getValor()) mejor = s; }
+                else if (!t1 && !t2) { if (s.getValor() > mejor.getValor()) mejor = s; }
+            }
+            if (c++ > 0) j.append(", ");
+            j.append(js(tipo)).append(": {")
+                    .append("\"promedio\": ").append(String.format(Locale.US,"%.4f", prom)).append(", ")
+                    .append("\"unidad\": ").append(js(l.get(0).getUnidad())).append(", ")
+                    .append("\"mejor\": ").append(mejor.getValor()).append(", ")
+                    .append("\"fecha_mejor\": ").append(js(TrainingSession.fechaToString(mejor.getFecha())))
+                    .append("}");
+        }
+        j.append("}");
+        return j.toString();
+    }
+
+    private static String js(String s) { // json-escape
+        if (s == null) return "null";
+        return "\"" + s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","\\r") + "\"";
+    }
+
+    // ======== (7) Reportes CSV ========
+    private static void exportarReportesCSV() {
+        try (PrintWriter pr = new PrintWriter(new FileWriter("reporte_planilla.csv"));
+             PrintWriter pe = new PrintWriter(new FileWriter("reporte_estadisticas.csv"))) {
+            pr.println("atleta,total_sesiones,internacionales,records,total_Q");
+            pe.println("atleta,tipo,unidad,promedio,mejor,fecha_mejor");
+
+            PlanillaConfig cfg = new PlanillaConfig();
+            for (String nombre: atletas.keySet()) {
+                Athlete a = atletas.get(nombre);
+                int totalSes = a.getSesiones().size();
+                int internacionales = contarInternacionales(nombre);
+                int records = contarRecordsPersonales(a.getSesiones());
+                double total = totalSes * cfg.pagoPorSesion + internacionales * cfg.bonoInternacional + records * cfg.bonoRecordPersonal;
+                pr.printf(Locale.US,"%s,%d,%d,%d,%.2f%n", nombre, totalSes, internacionales, records, total);
+
+                Map<String,List<TrainingSession>> porTipo = new LinkedHashMap<>();
+                for (TrainingSession s: a.getSesiones()) porTipo.computeIfAbsent(s.getTipo(), k->new ArrayList<>()).add(s);
+                for (String tipo: porTipo.keySet()) {
+                    List<TrainingSession> lista = porTipo.get(tipo);
+                    Collections.sort(lista);
+                    double suma = 0; for (TrainingSession s: lista) suma += s.getValor();
+                    double prom = lista.isEmpty()? 0 : suma / lista.size();
+                    TrainingSession mejor = lista.get(0);
+                    for (TrainingSession s: lista) {
+                        boolean t1 = s.getUnidad().equalsIgnoreCase("seg");
+                        boolean t2 = mejor.getUnidad().equalsIgnoreCase("seg");
+                        if (t1 && t2) { if (s.getValor() < mejor.getValor()) mejor = s; }
+                        else if (!t1 && !t2) { if (s.getValor() > mejor.getValor()) mejor = s; }
+                    }
+                    pe.printf(Locale.US,"%s,%s,%s,%.2f,%.2f,%s%n",
+                            nombre, tipo, lista.get(0).getUnidad(), prom, mejor.getValor(), TrainingSession.fechaToString(mejor.getFecha()));
+                }
+            }
+            System.out.println("Reportes exportados: reporte_planilla.csv y reporte_estadisticas.csv");
+        } catch (IOException e) { System.out.println("Error: "+e.getMessage()); }
+    }
+
+    // ======== (10) Importar respaldo desde JSON (simple) ========
+    private static void importarDesdeJSON() {
+        File f = new File("datos.json");
+        if (!f.exists()) { System.out.println("No existe datos.json"); return; }
+        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+            StringBuilder sb = new StringBuilder();
+            String line; while ((line = br.readLine()) != null) sb.append(line);
+            String json = sb.toString();
+
+            Map<String, Athlete> tmp = new LinkedHashMap<>();
+            String[] bloques = json.split("\\{\\s*\"nombre\"\\s*:");
+            for (int i=1; i<bloques.length; i++) {
+                String b = bloques[i];
+                String nombre = b.substring(b.indexOf("\"")+1, b.indexOf("\"", b.indexOf("\"")+1));
+                int idxEdad = b.indexOf("\"edad\"");
+                int edad = Integer.parseInt(b.substring(b.indexOf(":", idxEdad)+1, b.indexOf(",", idxEdad)).trim());
+                int idxPeso = b.indexOf("\"peso\"");
+                double peso = Double.parseDouble(b.substring(b.indexOf(":", idxPeso)+1, b.indexOf(",", idxPeso)).trim());
+                int idxAlt = b.indexOf("\"altura\"");
+                double altura = Double.parseDouble(b.substring(b.indexOf(":", idxAlt)+1, b.indexOf(",", idxAlt)).trim());
+                int idxDis = b.indexOf("\"disciplina\"");
+                String disciplina = extraerString(b, idxDis);
+                int idxDep = b.indexOf("\"departamento\"");
+                String departamento = extraerString(b, idxDep);
+
+                Athlete a = new Athlete(nombre, edad, peso, altura, disciplina, departamento);
+
+                int idxSes = b.indexOf("\"sesiones\"");
+                if (idxSes != -1) {
+                    int ini = b.indexOf("[", idxSes);
+                    int fin = b.indexOf("]", ini);
+                    if (ini != -1 && fin != -1) {
+                        String arr = b.substring(ini+1, fin);
+                        String[] sesiones = arr.split("\\},\\s*\\{");
+                        for (String sraw : sesiones) {
+                            String sr = sraw.replace("{","").replace("}","");
+                            String fecha = valorCampo(sr, "fecha");
+                            String tipo = valorCampo(sr, "tipo");
+                            String valStr = valorCampo(sr, "valor");
+                            String unidad = valorCampo(sr, "unidad");
+                            String nota = valorCampo(sr, "nota");
+                            if (fecha != null && tipo != null && valStr != null && unidad != null) {
+                                LocalDate fch = TrainingSession.parseFecha(fecha);
+                                double val = Double.parseDouble(valStr);
+                                a.addSesion(new TrainingSession(fch, tipo, val, unidad, nota==null? "":nota));
+                            }
+                        }
+                    }
+                }
+                tmp.put(nombre, a);
+            }
+            atletas = tmp;
+            System.out.println("Importado desde datos.json");
+        } catch (Exception e) {
+            System.out.println("Error al importar JSON (formato inesperado): " + e.getMessage());
+        }
+    }
+    private static String extraerString(String bloque, int idxCampo) {
+        if (idxCampo == -1) return "";
+        int p1 = bloque.indexOf("\"", bloque.indexOf(":", idxCampo));
+        int p2 = bloque.indexOf("\"", p1+1);
+        return bloque.substring(p1+1, p2);
+    }
+    private static String valorCampo(String raw, String campo) {
+        int i = raw.indexOf("\""+campo+"\""); if (i == -1) return null;
+        int colon = raw.indexOf(":", i);
+        if (campo.equals("valor")) {
+            int coma = raw.indexOf(",", colon); if (coma == -1) coma = raw.length();
+            return raw.substring(colon+1, coma).trim();
+        } else {
+            int p1 = raw.indexOf("\"", colon); int p2 = raw.indexOf("\"", p1+1);
+            return raw.substring(p1+1, p2);
+        }
+    }
+
+    // ======== (8/9) Persistencia en MariaDB ========
+    private static final String DB_URL  = "jdbc:mariadb://127.0.0.1:3306/olimpiadas";
+    private static final String DB_USER = "usuario";
+    private static final String DB_PASS = "password";
+
+    private static void guardarEnBD() {
+        try (Connection cn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASS)) {
+            crearTablasSiNoExisten(cn);
+
+            String upAt = "INSERT INTO atletas(nombre, edad, peso, altura, disciplina, departamento, nacionalidad, fecha_ingreso) " +
+                    "VALUES (?,?,?,?,?,?,?,?) " +
+                    "ON DUPLICATE KEY UPDATE edad=VALUES(edad), peso=VALUES(peso), altura=VALUES(altura), " +
+                    "disciplina=VALUES(disciplina), departamento=VALUES(departamento), nacionalidad=VALUES(nacionalidad), fecha_ingreso=VALUES(fecha_ingreso)";
+            try (PreparedStatement ps = cn.prepareStatement(upAt)) {
+                for (String nombre: atletas.keySet()) {
+                    Athlete a = atletas.get(nombre);
+                    ps.setString(1, a.getNombre());
+                    ps.setInt(2, a.getEdad());
+                    ps.setDouble(3, a.getPeso());
+                    ps.setDouble(4, a.getAltura());
+                    ps.setString(5, a.getDisciplina());
+                    ps.setString(6, a.getDepartamento());
+                    ps.setString(7, nacionalidadPorAtleta.getOrDefault(nombre, ""));
+                    ps.setString(8, fechaIngresoPorAtleta.getOrDefault(nombre, null));
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            String insSes = "INSERT INTO sesiones(nombre_atleta, fecha, tipo, valor, unidad, nota) VALUES (?,?,?,?,?,?)";
+            try (PreparedStatement ps = cn.prepareStatement(insSes)) {
+                for (String nombre: atletas.keySet()) {
+                    for (TrainingSession s: atletas.get(nombre).getSesiones()) {
+                        ps.setString(1, nombre);
+                        ps.setString(2, TrainingSession.fechaToString(s.getFecha()));
+                        ps.setString(3, s.getTipo());
+                        ps.setDouble(4, s.getValor());
+                        ps.setString(5, s.getUnidad());
+                        ps.setString(6, s.getNota());
+                        ps.addBatch();
+                    }
+                }
+                ps.executeBatch();
+            }
+            String insEx = "INSERT INTO sesiones_extra(nombre_atleta, fecha, tipo, valor, unidad, ubicacion, pais) VALUES (?,?,?,?,?,?,?)";
+            try (PreparedStatement ps = cn.prepareStatement(insEx)) {
+                for (String nombre: extrasPorAtleta.keySet()) {
+                    for (ExtraTrainingInfo ex: extrasPorAtleta.get(nombre)) {
+                        ps.setString(1, nombre);
+                        ps.setString(2, ex.fecha);
+                        ps.setString(3, ex.tipo);
+                        ps.setDouble(4, ex.valor);
+                        ps.setString(5, ex.unidad);
+                        ps.setString(6, ex.ubicacion);
+                        ps.setString(7, ex.pais);
+                        ps.addBatch();
+                    }
+                }
+                ps.executeBatch();
+            }
+            System.out.println("Datos guardados en MariaDB.");
+        } catch (SQLException e) {
+            System.out.println("Error BD (guardar): " + e.getMessage());
+        }
+    }
+
+    private static void cargarDesdeBD() {
+        try (Connection cn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASS)) {
+            crearTablasSiNoExisten(cn);
+            Map<String, Athlete> tmp = new LinkedHashMap<>();
+
+            try (Statement st = cn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT nombre, edad, peso, altura, disciplina, departamento, nacionalidad, fecha_ingreso FROM atletas")) {
+                while (rs.next()) {
+                    Athlete a = new Athlete(
+                            rs.getString(1), rs.getInt(2), rs.getDouble(3), rs.getDouble(4), rs.getString(5), rs.getString(6)
+                    );
+                    tmp.put(a.getNombre(), a);
+                    String nac = rs.getString(7); String fin = rs.getString(8);
+                    if (nac != null) nacionalidadPorAtleta.put(a.getNombre(), nac);
+                    if (fin != null) fechaIngresoPorAtleta.put(a.getNombre(), fin);
+                }
+            }
+            try (PreparedStatement ps = cn.prepareStatement("SELECT nombre_atleta, fecha, tipo, valor, unidad, nota FROM sesiones");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String nombre = rs.getString(1);
+                    Athlete a = tmp.get(nombre);
+                    if (a != null) {
+                        LocalDate f = TrainingSession.parseFecha(rs.getString(2));
+                        TrainingSession s = new TrainingSession(f, rs.getString(3), rs.getDouble(4), rs.getString(5), rs.getString(6));
+                        a.addSesion(s);
+                    }
+                }
+            }
+            extrasPorAtleta.clear();
+            try (PreparedStatement ps = cn.prepareStatement("SELECT nombre_atleta, fecha, tipo, valor, unidad, ubicacion, pais FROM sesiones_extra");
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ExtraTrainingInfo ex = new ExtraTrainingInfo();
+                    String nombre = rs.getString(1);
+                    ex.fecha = rs.getString(2); ex.tipo = rs.getString(3); ex.valor = rs.getDouble(4);
+                    ex.unidad = rs.getString(5); ex.ubicacion = rs.getString(6); ex.pais = rs.getString(7);
+                    extrasPorAtleta.computeIfAbsent(nombre, k->new ArrayList<>()).add(ex);
+                }
+            }
+            atletas = tmp;
+            System.out.println("Datos cargados desde MariaDB.");
+        } catch (SQLException e) {
+            System.out.println("Error BD (cargar): " + e.getMessage());
+        }
+    }
+
+    private static void crearTablasSiNoExisten(Connection cn) throws SQLException {
+        try (Statement st = cn.createStatement()) {
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS atletas (" +
+                    "nombre VARCHAR(200) PRIMARY KEY," +
+                    "edad INT, peso DOUBLE, altura DOUBLE," +
+                    "disciplina VARCHAR(200), departamento VARCHAR(200)," +
+                    "nacionalidad VARCHAR(100), fecha_ingreso VARCHAR(20))");
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS sesiones (" +
+                    "id BIGINT AUTO_INCREMENT PRIMARY KEY," +
+                    "nombre_atleta VARCHAR(200)," +
+                    "fecha VARCHAR(20), tipo VARCHAR(200), valor DOUBLE, unidad VARCHAR(20), nota TEXT," +
+                    "FOREIGN KEY (nombre_atleta) REFERENCES atletas(nombre))");
+            st.executeUpdate("CREATE TABLE IF NOT EXISTS sesiones_extra (" +
+                    "id BIGINT AUTO_INCREMENT PRIMARY KEY," +
+                    "nombre_atleta VARCHAR(200)," +
+                    "fecha VARCHAR(20), tipo VARCHAR(200), valor DOUBLE, unidad VARCHAR(20)," +
+                    "ubicacion VARCHAR(20), pais VARCHAR(120)," +
+                    "FOREIGN KEY (nombre_atleta) REFERENCES atletas(nombre))");
+        }
+    }
+
+    // ======== Helpers ========
+    private static String leerLinea(String msg) { System.out.print(msg); return sc.nextLine(); }
+    private static int leerEntero(String msg) {
+        while (true) {
+            try { System.out.print(msg); return Integer.parseInt(sc.nextLine()); }
+            catch (Exception e) { System.out.println("Número inválido."); }
+        }
+    }
+    private static double leerDouble(String msg) {
+        while (true) {
+            try { System.out.print(msg); return Double.parseDouble(sc.nextLine()); }
+            catch (Exception e) { System.out.println("Número inválido."); }
+        }
+    }
+}
